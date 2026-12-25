@@ -79,6 +79,14 @@ def test_profile_update_changes_only_what_was_sent(api_client_for_tests):
     assert updated_profile["city"] == "bengaluru"  # not sent, so unchanged
 
 
+def test_one_user_can_never_see_another_users_cart(api_client_for_tests):
+    alice_headers = create_test_user_and_return_auth_headers(api_client_for_tests)
+    bob_headers = create_test_user_and_return_auth_headers(api_client_for_tests)
+    api_client_for_tests.post("/api/cart/items", headers=alice_headers, json={"dish_id": "d1", "quantity": 2})
+    assert api_client_for_tests.get("/api/cart", headers=alice_headers).json()["item_count"] == 2
+    assert api_client_for_tests.get("/api/cart", headers=bob_headers).json()["item_count"] == 0
+
+
 def test_health_endpoints_for_kubernetes_probes(api_client_for_tests):
     assert api_client_for_tests.get("/health").json() == {"status": "ok"}
     assert api_client_for_tests.get("/health/ready").json() == {"status": "ready"}
