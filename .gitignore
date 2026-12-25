@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Local databases and secrets (never commit these)
+*.db
+.env
+
+# Node (Commit 4)
+node_modules/
+dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Replaced files, kept on the laptop only
+_old_files/
+
+# My own notes, kept on the laptop only
+AI_NOTES.md
+understand.md
