@@ -221,3 +221,53 @@ class RestaurantMenuResponse(BaseModel):
     closes_at: str | None
     distance_km: float
     items: list[MenuDishWithSafetyVerdict]
+
+
+# ---------- cart ----------
+
+
+class AddDishToCartRequestBody(BaseModel):
+    dish_id: str = Field(max_length=64)
+    quantity: int = Field(1, ge=1, le=20)
+    replace_cart: bool = Field(False, description="Empty a cart from another restaurant first.")
+    avoid_allergens: list[str] = Field(
+        default_factory=list, max_length=20, description="Extra allergens for this request, on top of the profile."
+    )
+
+
+class ChangeDishQuantityRequestBody(BaseModel):
+    quantity: int = Field(ge=0, le=20, description="0 removes the dish.")
+
+
+class OneLineInCartResponse(BaseModel):
+    dish_id: str
+    name: str
+    quantity: int
+    unit_price: int
+    line_total: int
+    spice_level: int
+    diet_type: str
+    allergens: list[str]
+    available: bool
+    safe_for_you: bool
+    blocked_reasons: list[str]
+
+
+class CartWithBillResponse(BaseModel):
+    restaurant_id: str | None
+    restaurant_name: str | None
+    is_open: bool | None
+    items: list[OneLineInCartResponse]
+    item_count: int
+    subtotal: int
+    delivery_fee: int
+    gst: int
+    total: int
+    eta_min: int | None
+    distance_km: float | None
+    budget: int
+    over_budget: bool
+    also_avoiding: list[str] = Field(
+        default_factory=list, description="Allergens mentioned while filling this cart, on top of the profile."
+    )
+    issues: list[str]
