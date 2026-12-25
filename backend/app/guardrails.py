@@ -10,6 +10,9 @@ If a restaurant gives no allergen information at all, people with allergies can'
 """
 
 import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Any
 
 # ---------- diets ----------
 
@@ -177,3 +180,177 @@ def convert_allergen_words_into_standard_names_so_synonyms_match(allergen_words)
         if unusual_word not in WORDS_THAT_MEAN_THERE_ARE_NO_ALLERGENS:
             standard_allergen_names.add(re.sub(r"(?<=o)es$|(?<=[^s])s$", "", unusual_word).replace(" ", "_"))
     return standard_allergen_names
+
+
+def find_allergens_we_have_no_way_to_check(allergens_to_avoid: set[str]) -> list[str]:
+    """Nobody labels dishes for kiwi or onion. We still block dishes that name it, but silence proves nothing."""
+    return sorted(allergens_to_avoid - set(WORDS_THAT_REVEAL_EACH_ALLERGEN))
+
+
+# ---------- what each dish is usually made with ----------
+
+# The dataset has no ingredient lists, so this is general cooking knowledge about the kinds of dishes it contains, not
+# information from the restaurants. Only ingredients that nearly every recipe uses belong here.
+INGREDIENTS_NEARLY_EVERY_RECIPE_USES: dict[str, dict[str, list[str]]] = {
+    "biryani": {"yogurt or ghee": ["dairy"]},
+    "rogan josh": {"yogurt": ["dairy"]},
+    "chole bhature": {"yogurt": ["dairy"]},
+    "khichdi": {"ghee": ["dairy"]},
+    "jeera rice": {"ghee": ["dairy"]},
+    "butter chicken": {"cashew paste": ["tree_nut"]},
+    "butter masala": {"cashew paste": ["tree_nut"]},
+    "fried rice": {"soy sauce, which contains wheat": ["soy", "gluten"]},
+    "manchurian": {"soy sauce, which contains wheat": ["soy", "gluten"]},
+    "hakka noodles": {"soy sauce, which contains wheat": ["soy", "gluten"]},
+    "kung pao": {"soy sauce, which contains wheat": ["soy", "gluten"]},
+    "chilli paneer": {"soy sauce, which contains wheat": ["soy", "gluten"]},
+    "sambar": {"mustard seeds": ["mustard"]},
+    "dosa": {"mustard seeds": ["mustard"]},
+    "vada": {"mustard seeds": ["mustard"]},
+    "upma": {"mustard seeds": ["mustard"]},
+    "lemon rice": {"mustard seeds": ["mustard"]},
+    "thali": {"roti": ["gluten"], "mustard seeds": ["mustard"]},
+}
+
+
+# ---------- meat, egg and Jain rules ----------
+
+MEAT_WORDS = (
+    "chicken murg murgh kozhi mutton lamb goat gosht keema kheema beef pork bacon ham sausage salami pepperoni "
+    "meat turkey duck nalli bheja kaleji liver haleem mangsho seafood"
+).split()
+REGEX_FOR_MEAT_OR_FISH_WORDS = build_regex_that_finds_any_of_these_words_unless_text_says_free_of_it(
+    MEAT_WORDS + FISH_WORDS_IN_ENGLISH_AND_INDIAN_LANGUAGES + SHELLFISH_WORDS_IN_ENGLISH_AND_INDIAN_LANGUAGES
+)
+REGEX_FOR_EGG_WORDS = build_regex_that_finds_any_of_these_words_unless_text_says_free_of_it("egg anda omelette omelet".split())
+INGREDIENTS_JAINS_DO_NOT_EAT = [
+    *"onion garlic potato aloo alu carrot gajar beetroot beet radish mooli ginger adrak lehsun lahsun pyaz".split(),
+    *"pyaaz kanda shallot leek yam jimikand suran arbi shakarkandi mushroom honey".split(),
+    "sweet potato",  # two words, so it can't go in the space-separated strings above
+]
+REGEX_FOR_INGREDIENTS_JAINS_DO_NOT_EAT = build_regex_that_finds_any_of_these_words_unless_text_says_free_of_it(
+    INGREDIENTS_JAINS_DO_NOT_EAT
+)
+
+
+@lru_cache(maxsize=512)
+def build_and_remember_regex_for_one_unusual_allergen_word(unusual_allergen_word: str) -> re.Pattern:
+    return build_regex_that_finds_any_of_these_words_unless_text_says_free_of_it([unusual_allergen_word])
+
+
+# ---------- the decision ----------
+
+
+@dataclass(frozen=True)
+class WhatWeKnowAboutADish:
+    true_diet_type: str  # "veg", "egg" or "nonveg"
+    is_safe_for_jains: bool
+    evidence_for_each_allergen: dict[str, dict[str, str]]  # {"dairy": {"found_in": "label"}, ...}
+    restaurant_told_us_nothing_about_allergens: bool
+
+
+@lru_cache(maxsize=20_000)
+def study_dish_and_remember_the_answer(
+    dish_name: str,
+    dish_description: str,
+    diet_label_from_data: str,
+    jain_label_from_data: bool,
+    allergen_labels_from_data: tuple[str, ...],
+) -> WhatWeKnowAboutADish:
+    name_and_description_together = f"{dish_name} . {dish_description}"
+    if diet_label_from_data == "nonveg" or REGEX_FOR_MEAT_OR_FISH_WORDS.search(name_and_description_together):
+        true_diet_type = "nonveg"
+    elif diet_label_from_data == "egg" or REGEX_FOR_EGG_WORDS.search(name_and_description_together):
+        true_diet_type = "egg"
+    else:
+        true_diet_type = "veg"
+    # Only the name is searched here, because Jain descriptions often say "no onion, garlic or potato".
+    is_safe_for_jains = (
+        jain_label_from_data and true_diet_type == "veg" and not REGEX_FOR_INGREDIENTS_JAINS_DO_NOT_EAT.search(dish_name)
+    )
+
+    # setdefault keeps the first, strongest evidence: the label, then the dish's words, then the usual recipe.
+    evidence: dict[str, dict[str, str]] = {}
+    labels_were_given = LABEL_THAT_MEANS_THE_RESTAURANT_TOLD_US_NOTHING not in allergen_labels_from_data
+    if labels_were_given:
+        for allergen_name in convert_allergen_words_into_standard_names_so_synonyms_match(allergen_labels_from_data):
+            evidence[allergen_name] = {"found_in": "label"}
+    text_to_search = replace_harmless_phrases(name_and_description_together)
+    for allergen_name, allergen_regex in REGEX_FOR_EACH_ALLERGEN_THAT_CAN_HIDE_IN_DISH_TEXT.items():
+        if found_word := allergen_regex.search(text_to_search):
+            evidence.setdefault(allergen_name, {"found_in": "dish text", "word": found_word.group(0)})
+    for kind_of_dish, its_ingredients in INGREDIENTS_NEARLY_EVERY_RECIPE_USES.items():
+        if kind_of_dish in dish_name.lower():
+            for ingredient, allergens_in_it in its_ingredients.items():
+                for allergen_name in allergens_in_it:
+                    evidence.setdefault(allergen_name, {"found_in": "usual recipe", "ingredient": ingredient})
+    return WhatWeKnowAboutADish(true_diet_type, is_safe_for_jains, evidence, not labels_were_given)
+
+
+def study_dish(dish) -> WhatWeKnowAboutADish:
+    return study_dish_and_remember_the_answer(
+        dish.name or "",
+        dish.description or "",
+        (dish.diet_type or "nonveg").lower(),
+        bool(dish.is_jain),
+        tuple(dish.allergens or ()),
+    )
+
+
+def find_real_diet_type_of_dish_even_if_label_is_wrong(dish) -> str:
+    """'veg', 'egg' or 'nonveg' after checking the label against the dish's own words."""
+    return study_dish(dish).true_diet_type
+
+
+def find_every_allergen_in_dish_including_unlabelled_ones(dish) -> set[str]:
+    evidence = study_dish(dish).evidence_for_each_allergen
+    return {name for name, proof in evidence.items() if proof["found_in"] != "usual recipe"}
+
+
+def find_allergens_the_usual_recipe_adds(dish) -> set[str]:
+    evidence = study_dish(dish).evidence_for_each_allergen
+    return {name for name, proof in evidence.items() if proof["found_in"] == "usual recipe"}
+
+
+@dataclass
+class FoodSafetyDecision:
+    is_allowed: bool
+    reasons_it_is_blocked: list[str] = field(default_factory=list)  # sentences for people
+    evidence: list[dict[str, Any]] = field(default_factory=list)  # the same, for code and for the saved record
+
+
+def decide_if_user_can_safely_eat_this_dish(dish, users_diet: str, allergens_user_must_avoid: set[str]) -> FoodSafetyDecision:
+    facts = study_dish(dish)
+    reasons: list[str] = []
+    evidence: list[dict[str, Any]] = []
+
+    if users_diet == "veg" and facts.true_diet_type != "veg":
+        reasons.append(f"{'egg' if facts.true_diet_type == 'egg' else 'non-veg'} dish, but the diet is vegetarian")
+    elif users_diet == "eggetarian" and facts.true_diet_type == "nonveg":
+        reasons.append("non-veg dish, but the diet is eggetarian")
+    elif users_diet == "jain" and not facts.is_safe_for_jains:
+        reasons.append("not Jain-friendly")
+    if reasons:
+        evidence.append({"rule": "diet", "user_diet": users_diet, "dish_diet": facts.true_diet_type})
+
+    certain_clashes = []
+    for allergen_name in sorted(allergens_user_must_avoid):
+        proof = facts.evidence_for_each_allergen.get(allergen_name)
+        if proof is None and allergen_name not in WORDS_THAT_REVEAL_EACH_ALLERGEN:
+            unusual_allergen_regex = build_and_remember_regex_for_one_unusual_allergen_word(allergen_name.replace("_", " "))
+            if found_word := unusual_allergen_regex.search(f"{dish.name} . {dish.description or ''}"):
+                proof = {"found_in": "dish text", "word": found_word.group(0)}
+        if proof is None:
+            continue
+        evidence.append({"rule": "allergen", "allergen": allergen_name, **proof})
+        readable_name = allergen_name.replace("_", " ")
+        if proof["found_in"] == "usual recipe":
+            reasons.append(f"usually made with {proof['ingredient']} ({readable_name}), though the label doesn't say so")
+        else:
+            certain_clashes.append(readable_name)
+    if certain_clashes:
+        reasons.append("contains " + ", ".join(certain_clashes))
+    if allergens_user_must_avoid and facts.restaurant_told_us_nothing_about_allergens:
+        reasons.append("the restaurant gives no allergen information for it")
+        evidence.append({"rule": "allergen", "found_in": "missing label"})
+    return FoodSafetyDecision(is_allowed=not reasons, reasons_it_is_blocked=reasons, evidence=evidence)
