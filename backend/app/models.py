@@ -146,3 +146,78 @@ class CartItemTable(BaseClassForEveryDatabaseTable):
 
     cart_this_line_belongs_to: Mapped[CartTable] = relationship(back_populates="dishes_in_cart")
     dish_in_this_line: Mapped[DishTable] = relationship()
+
+
+class OrderConfirmationTable(BaseClassForEveryDatabaseTable):
+    """Issued by preview_order. place_order only works with one of these: valid, unexpired, unused, same cart."""
+
+    __tablename__ = "order_confirmations"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    cart_fingerprint: Mapped[str] = mapped_column(String(64))
+    total: Mapped[int] = mapped_column(Integer)
+    needs_second_yes: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
+    expires_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
+    used_at: Mapped[datetime | None] = mapped_column(TimestampAlwaysStoredInUtc)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"))
+
+
+class OrderTable(BaseClassForEveryDatabaseTable):
+    """A placed order. Restaurant and dish details are COPIED in (no foreign keys to them), so the order
+    history stays correct even if the menu changes or the dataset is reloaded."""
+
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    restaurant_id: Mapped[str] = mapped_column(String(64))
+    restaurant_name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    subtotal: Mapped[int] = mapped_column(Integer)
+    delivery_fee: Mapped[int] = mapped_column(Integer)
+    gst: Mapped[int] = mapped_column(Integer)
+    total: Mapped[int] = mapped_column(Integer)
+    distance_km: Mapped[float] = mapped_column(Float)
+    prep_minutes: Mapped[int] = mapped_column(Integer)
+    travel_minutes: Mapped[int] = mapped_column(Integer)
+    eta_min: Mapped[int] = mapped_column(Integer)
+    delivery_address: Mapped[str] = mapped_column(String(500), default="")
+    placed_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
+    cancelled_at: Mapped[datetime | None] = mapped_column(TimestampAlwaysStoredInUtc)
+    cancel_reason: Mapped[str] = mapped_column(String(300), default="")
+
+    dishes_ordered: Mapped[list["OrderItemTable"]] = relationship(
+        back_populates="order_this_line_belongs_to", cascade="all, delete-orphan", order_by="OrderItemTable.id"
+    )
+    status_history: Mapped[list["OrderStatusEventTable"]] = relationship(
+        back_populates="order_this_event_belongs_to",
+        cascade="all, delete-orphan",
+        order_by="OrderStatusEventTable.happened_at",
+    )
+
+
+class OrderItemTable(BaseClassForEveryDatabaseTable):
+    __tablename__ = "order_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    dish_id: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200))
+    unit_price: Mapped[int] = mapped_column(Integer)
+    quantity: Mapped[int] = mapped_column(Integer)
+
+    order_this_line_belongs_to: Mapped[OrderTable] = relationship(back_populates="dishes_ordered")
+
+
+class OrderStatusEventTable(BaseClassForEveryDatabaseTable):
+    __tablename__ = "order_status_events"
+    __table_args__ = (UniqueConstraint("order_id", "status", name="each_status_happens_once_per_order"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    happened_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
+
+    order_this_event_belongs_to: Mapped[OrderTable] = relationship(back_populates="status_history")

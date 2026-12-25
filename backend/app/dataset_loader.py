@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.database import wait_until_no_other_copy_sets_up_the_database
 from app.guardrails import LABEL_THAT_MEANS_THE_RESTAURANT_TOLD_US_NOTHING
 from app.location import convert_city_name_to_standard_spelling
-from app.models import CartItemTable, CartTable, DishTable, RestaurantTable
+from app.models import CartItemTable, CartTable, DishTable, OrderConfirmationTable, RestaurantTable
 from app.settings import app_settings
 from app.untrusted_text import clean_a_name_from_the_dataset
 
@@ -364,7 +364,8 @@ def build_restaurant_and_dish_rows_from_raw_data(
 def replace_all_restaurants_and_dishes_in_database(
     database_session: Session, restaurants: list[RestaurantTable], dishes: list[DishTable]
 ) -> None:
-    """Users are kept; carts are emptied (their dishes are about to disappear)."""
+    """Users and past orders are kept; carts and unused previews are emptied (their dishes are about to disappear)."""
+    database_session.execute(delete(OrderConfirmationTable))  # previews of carts that are about to be emptied
     database_session.execute(delete(CartItemTable))
     database_session.execute(update(CartTable).values(restaurant_id=None))
     database_session.execute(delete(DishTable))
