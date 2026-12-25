@@ -1,0 +1,4 @@
+# Extra tools for development and CI only (not in the Docker image). Exact versions: a new ruff may want other formatting.
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.8
