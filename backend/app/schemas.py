@@ -4,6 +4,7 @@ Class names are long and descriptive. Field names stay short because they ARE th
 (and the hackathon's automated tests) send and read, e.g. {"diet": "veg", "allergens": [...]}.
 """
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
@@ -271,3 +272,96 @@ class CartWithBillResponse(BaseModel):
         default_factory=list, description="Allergens mentioned while filling this cart, on top of the profile."
     )
     issues: list[str]
+
+
+# ---------- orders ----------
+
+
+class OrderPreviewResponse(BaseModel):
+    confirmation_id: str
+    expires_at: datetime
+    expires_in_seconds: int
+    cart: CartWithBillResponse
+    delivery_address: str
+    needs_second_confirmation: bool
+    second_confirmation_reasons: list[str]
+    what_to_do_next: str
+
+
+class PlaceOrderRequestBody(BaseModel):
+    confirmation_id: str = Field(max_length=64, description="The id preview_order returned. Single use, expires.")
+    expected_total: int | None = Field(
+        None, ge=0, description="The total shown to the user. If the cart's total differs, the order is refused."
+    )
+    user_confirmed_high_amount: bool = Field(
+        False,
+        description="Set true only if preview_order said needs_second_confirmation, and only after the user "
+        "heard the reasons and said yes again.",
+    )
+
+
+class CancelOrderRequestBody(BaseModel):
+    reason: str = Field("", max_length=300)
+
+
+class OneLineInOrderResponse(BaseModel):
+    dish_id: str
+    name: str
+    quantity: int
+    unit_price: int
+    line_total: int
+
+
+class OneStatusChangeResponse(BaseModel):
+    status: str
+    at: datetime
+
+
+class OrderDetailsResponse(BaseModel):
+    order_id: int
+    status: str
+    restaurant_id: str
+    restaurant_name: str
+    items: list[OneLineInOrderResponse]
+    subtotal: int
+    delivery_fee: int
+    gst: int
+    total: int
+    delivery_address: str
+    placed_at: datetime
+    eta_min: int
+    estimated_delivery_at: datetime
+    minutes_until_delivery: int | None
+    next_status: str | None
+    can_cancel: bool
+    cancel_reason: str
+    timeline: list[OneStatusChangeResponse]
+    already_placed: bool = Field(False, description="True when this call repeated an order that was already placed.")
+
+
+class OrderHistoryResponse(BaseModel):
+    count: int
+    orders: list[OrderDetailsResponse]
+
+
+# ---------- what an assistant may know about the user ----------
+
+
+class FavouriteDishResponse(BaseModel):
+    dish_id: str
+    name: str
+    restaurant_name: str
+    times_ordered: int
+
+
+class ProfileForAssistantsResponse(BaseModel):
+    """Only what helps to order food. No email address and no map position."""
+
+    name: str
+    city: str
+    delivery_address: str
+    diet: str
+    allergens: list[str]
+    allergens_twiggy_cannot_check: list[str] = Field(description="No restaurant labels dishes for these. Tell the user.")
+    budget_per_order: int
+    favourite_dishes: list[FavouriteDishResponse] = Field(description="Most ordered first. Still on the menu.")
