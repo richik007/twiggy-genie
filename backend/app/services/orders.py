@@ -14,15 +14,39 @@ import json
 import secrets
 from datetime import timedelta
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app import clock
 from app.errors import BusinessRuleBrokenError
+from app.geo import calculate_rider_travel_minutes_for_this_distance
 from app.guardrails import find_allergens_we_have_no_way_to_check
-from app.models import OrderConfirmationTable, UserAccountTable
-from app.schemas import CartWithBillResponse, OrderPreviewResponse
+from app.models import (
+    OrderConfirmationTable,
+    OrderItemTable,
+    OrderStatusEventTable,
+    OrderTable,
+    UserAccountTable,
+)
+from app.order_lifecycle import (
+    STATUS_PLACED,
+    STATUSES_THAT_ARE_FINISHED,
+    bring_order_status_up_to_date,
+    check_if_order_can_still_be_cancelled,
+    find_next_status_after,
+    find_when_order_should_be_delivered,
+)
+from app.schemas import (
+    CartWithBillResponse,
+    OneLineInOrderResponse,
+    OneStatusChangeResponse,
+    OrderDetailsResponse,
+    OrderPreviewResponse,
+    PlaceOrderRequestBody,
+)
 from app.services.shopping_cart import (
     build_cart_summary_with_bill_and_safety_status,
+    empty_the_cart,
     get_users_cart_or_create_an_empty_one,
     list_every_allergen_this_user_must_avoid,
 )
@@ -114,4 +138,144 @@ def preview_order_and_issue_a_confirmation_id(database_session: Session, user: U
         needs_second_confirmation=bool(reasons_for_second_yes),
         second_confirmation_reasons=reasons_for_second_yes,
         what_to_do_next=what_to_do_next,
+    )
+
+
+def place_order_only_with_a_valid_confirmation_id(
+    database_session: Session, user: UserAccountTable, place_request: PlaceOrderRequestBody
+) -> OrderDetailsResponse:
+    current_time = clock.get_current_time_in_utc()
+    confirmation = database_session.get(OrderConfirmationTable, place_request.confirmation_id)
+    if confirmation is None or confirmation.user_id != user.id:
+        raise BusinessRuleBrokenError(
+            "confirmation_not_found", "Unknown confirmation id. Call preview_order and show the user the cart first.", 404
+        )
+    if confirmation.used_at is not None:
+        return return_the_order_this_confirmation_already_made(database_session, confirmation, current_time)
+    if confirmation.expires_at <= current_time:
+        raise BusinessRuleBrokenError(
+            "confirmation_expired", "This confirmation expired. Call preview_order again and re-confirm with the user.", 409
+        )
+
+    # Claim the confirmation in ONE database statement: "mark it used, but only if nobody has yet". If two place_order
+    # calls race, exactly one changes a row. The other waits, gets 0 and returns the winner's order. Nothing is saved until
+    # the commit at the end, so when a check below refuses the order, the confirmation is free again.
+    rows_claimed = database_session.execute(
+        update(OrderConfirmationTable)
+        .where(OrderConfirmationTable.id == confirmation.id, OrderConfirmationTable.used_at.is_(None))
+        .values(used_at=current_time)
+    ).rowcount
+    if rows_claimed != 1:
+        database_session.rollback()
+        return return_the_order_this_confirmation_already_made(database_session, confirmation, current_time)
+
+    users_cart = get_users_cart_or_create_an_empty_one(database_session, user)
+    cart_summary = build_cart_summary_with_bill_and_safety_status(database_session, user, users_cart)
+    refuse_if_cart_cannot_be_ordered_right_now(cart_summary)  # e.g. the restaurant closed since the preview
+    delivery_address = describe_where_the_order_will_be_delivered(user)
+    if make_fingerprint_of_what_the_user_was_shown(cart_summary, delivery_address) != confirmation.cart_fingerprint:
+        raise build_error_for_a_cart_that_changed_since_the_preview()
+    if place_request.expected_total is not None and place_request.expected_total != cart_summary.total:
+        raise BusinessRuleBrokenError(
+            "total_mismatch",
+            f"The total is ₹{cart_summary.total}, not ₹{place_request.expected_total}. Show the user the real total.",
+            409,
+            {"actual_total": cart_summary.total},
+        )
+    reasons_for_second_yes = list_reasons_this_order_needs_a_second_yes(user, cart_summary.total)
+    if (reasons_for_second_yes or confirmation.needs_second_yes) and not place_request.user_confirmed_high_amount:
+        raise BusinessRuleBrokenError(
+            "second_confirmation_required",
+            f"Ask the user again about ₹{cart_summary.total}: {'; '.join(reasons_for_second_yes)}. "
+            "Then call place_order with user_confirmed_high_amount=true only if they say yes.",
+            409,
+            {"total": cart_summary.total, "reasons": reasons_for_second_yes},
+        )
+
+    restaurant = users_cart.restaurant_this_cart_orders_from
+    slowest_dish_prep_minutes = max(line.dish_in_this_line.prep_time_min for line in users_cart.dishes_in_cart)
+    new_order = OrderTable(
+        user_id=user.id,
+        restaurant_id=restaurant.id,
+        restaurant_name=restaurant.name,
+        status=STATUS_PLACED,
+        subtotal=cart_summary.subtotal,
+        delivery_fee=cart_summary.delivery_fee,
+        gst=cart_summary.gst,
+        total=cart_summary.total,
+        distance_km=cart_summary.distance_km,
+        prep_minutes=slowest_dish_prep_minutes,
+        travel_minutes=calculate_rider_travel_minutes_for_this_distance(cart_summary.distance_km),
+        eta_min=cart_summary.eta_min,
+        delivery_address=delivery_address,
+        placed_at=current_time,
+        dishes_ordered=[
+            OrderItemTable(dish_id=line.dish_id, name=line.name, unit_price=line.unit_price, quantity=line.quantity)
+            for line in cart_summary.items
+        ],
+        status_history=[OrderStatusEventTable(status=STATUS_PLACED, happened_at=current_time)],
+    )
+    database_session.add(new_order)
+    database_session.flush()  # gives new_order its id
+    confirmation.order_id = new_order.id
+    empty_the_cart(users_cart)
+    database_session.commit()
+    return build_order_details_for_the_user(new_order, current_time)
+
+
+def return_the_order_this_confirmation_already_made(
+    database_session: Session, confirmation: OrderConfirmationTable, current_time
+) -> OrderDetailsResponse:
+    already_placed_order = database_session.get(OrderTable, confirmation.order_id) if confirmation.order_id else None
+    if already_placed_order is None:
+        raise BusinessRuleBrokenError("confirmation_already_used", "This confirmation id was already used.", 409)
+    bring_order_status_up_to_date(database_session, already_placed_order, current_time)
+    return build_order_details_for_the_user(already_placed_order, current_time, already_placed=True)
+
+
+def build_error_for_a_cart_that_changed_since_the_preview() -> BusinessRuleBrokenError:
+    return BusinessRuleBrokenError(
+        "cart_changed_since_preview",
+        "The cart, its prices or the address changed after the preview. Call preview_order again and show the user the new bill.",
+        409,
+    )
+
+
+def build_order_details_for_the_user(order: OrderTable, current_time, already_placed: bool = False) -> OrderDetailsResponse:
+    estimated_delivery_time = find_when_order_should_be_delivered(order)
+    if order.status in STATUSES_THAT_ARE_FINISHED:
+        minutes_until_delivery = None
+    else:
+        real_seconds_left = (estimated_delivery_time - current_time).total_seconds()
+        simulated_seconds_left = real_seconds_left * app_settings.simulated_minutes_per_real_minute
+        minutes_until_delivery = max(0, round(simulated_seconds_left / 60))  # in the story's minutes, not the demo's
+    return OrderDetailsResponse(
+        order_id=order.id,
+        status=order.status,
+        restaurant_id=order.restaurant_id,
+        restaurant_name=order.restaurant_name,
+        items=[
+            OneLineInOrderResponse(
+                dish_id=line.dish_id,
+                name=line.name,
+                quantity=line.quantity,
+                unit_price=line.unit_price,
+                line_total=line.unit_price * line.quantity,
+            )
+            for line in order.dishes_ordered
+        ],
+        subtotal=order.subtotal,
+        delivery_fee=order.delivery_fee,
+        gst=order.gst,
+        total=order.total,
+        delivery_address=order.delivery_address,
+        placed_at=order.placed_at,
+        eta_min=order.eta_min,
+        estimated_delivery_at=estimated_delivery_time,
+        minutes_until_delivery=minutes_until_delivery,
+        next_status=find_next_status_after(order.status),
+        can_cancel=check_if_order_can_still_be_cancelled(order.status),
+        cancel_reason=order.cancel_reason,
+        timeline=[OneStatusChangeResponse(status=event.status, at=event.happened_at) for event in order.status_history],
+        already_placed=already_placed,
     )
