@@ -14,7 +14,7 @@ import json
 import secrets
 from datetime import timedelta
 
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app import clock
@@ -22,6 +22,7 @@ from app.errors import BusinessRuleBrokenError
 from app.geo import calculate_rider_travel_minutes_for_this_distance
 from app.guardrails import find_allergens_we_have_no_way_to_check
 from app.models import (
+    DishTable,
     OrderConfirmationTable,
     OrderItemTable,
     OrderStatusEventTable,
@@ -29,20 +30,26 @@ from app.models import (
     UserAccountTable,
 )
 from app.order_lifecycle import (
+    STATUS_CANCELLED,
     STATUS_PLACED,
     STATUSES_THAT_ARE_FINISHED,
     bring_order_status_up_to_date,
     check_if_order_can_still_be_cancelled,
     find_next_status_after,
     find_when_order_should_be_delivered,
+    move_order_to_status,
 )
 from app.schemas import (
+    CancelOrderRequestBody,
     CartWithBillResponse,
+    FavouriteDishResponse,
     OneLineInOrderResponse,
     OneStatusChangeResponse,
     OrderDetailsResponse,
+    OrderHistoryResponse,
     OrderPreviewResponse,
     PlaceOrderRequestBody,
+    ProfileForAssistantsResponse,
 )
 from app.services.shopping_cart import (
     build_cart_summary_with_bill_and_safety_status,
@@ -239,6 +246,107 @@ def build_error_for_a_cart_that_changed_since_the_preview() -> BusinessRuleBroke
         "The cart, its prices or the address changed after the preview. Call preview_order again and show the user the new bill.",
         409,
     )
+
+
+def find_users_own_order_or_404(database_session: Session, user: UserAccountTable, order_id: int) -> OrderTable:
+    order = database_session.get(OrderTable, order_id)
+    if order is None or order.user_id != user.id:
+        # 404 (not 403) for other people's orders, so nobody can even learn that an order id exists
+        raise BusinessRuleBrokenError("order_not_found", f"No order {order_id} for this user.", 404)
+    return order
+
+
+def track_order_with_its_latest_status(
+    database_session: Session, user: UserAccountTable, order_id: int | None
+) -> OrderDetailsResponse:
+    if order_id is None:  # "where's my order?" means the latest one
+        order_id = database_session.scalar(select(func.max(OrderTable.id)).where(OrderTable.user_id == user.id))
+    if order_id is None:
+        raise BusinessRuleBrokenError("no_orders_yet", "This user hasn't ordered anything yet.", 404)
+    order = find_users_own_order_or_404(database_session, user, order_id)
+    current_time = clock.get_current_time_in_utc()
+    bring_order_status_up_to_date(database_session, order, current_time)
+    return build_order_details_for_the_user(order, current_time)
+
+
+def list_users_recent_orders_newest_first(
+    database_session: Session, user: UserAccountTable, how_many_orders: int
+) -> OrderHistoryResponse:
+    recent_orders = database_session.scalars(
+        select(OrderTable)
+        .where(OrderTable.user_id == user.id)
+        .order_by(OrderTable.placed_at.desc(), OrderTable.id.desc())
+        .limit(how_many_orders)
+    ).all()
+    current_time = clock.get_current_time_in_utc()
+    for order in recent_orders:
+        bring_order_status_up_to_date(database_session, order, current_time)
+    return OrderHistoryResponse(
+        count=len(recent_orders),
+        orders=[build_order_details_for_the_user(order, current_time) for order in recent_orders],
+    )
+
+
+def list_users_favourite_dishes(
+    database_session: Session, user: UserAccountTable, how_many_dishes: int = 5
+) -> list[FavouriteDishResponse]:
+    """Most ordered first, for "my usual". The join with dishes leaves out what is no longer on the menu."""
+    times_ordered = func.sum(OrderItemTable.quantity)
+    favourite_rows = database_session.execute(
+        select(DishTable.id, DishTable.name, OrderTable.restaurant_name, times_ordered)
+        .join(OrderItemTable, OrderItemTable.dish_id == DishTable.id)
+        .join(OrderTable, OrderItemTable.order_id == OrderTable.id)
+        .where(OrderTable.user_id == user.id, OrderTable.status != STATUS_CANCELLED, DishTable.is_available)
+        .group_by(DishTable.id, DishTable.name, OrderTable.restaurant_name)
+        .order_by(times_ordered.desc(), DishTable.id)
+        .limit(how_many_dishes)
+    ).all()
+    return [
+        FavouriteDishResponse(dish_id=dish_id, name=name, restaurant_name=restaurant_name, times_ordered=count)
+        for dish_id, name, restaurant_name, count in favourite_rows
+    ]
+
+
+def describe_user_for_an_assistant(database_session: Session, user: UserAccountTable) -> ProfileForAssistantsResponse:
+    return ProfileForAssistantsResponse(
+        name=user.name,
+        city=user.city,
+        delivery_address=describe_where_the_order_will_be_delivered(user),
+        diet=user.diet,
+        allergens=user.allergens,
+        allergens_twiggy_cannot_check=find_allergens_we_have_no_way_to_check(set(user.allergens)),
+        budget_per_order=user.default_budget,
+        favourite_dishes=list_users_favourite_dishes(database_session, user),
+    )
+
+
+def cancel_order_if_cooking_has_not_started(
+    database_session: Session, user: UserAccountTable, order_id: int, cancel_request: CancelOrderRequestBody
+) -> OrderDetailsResponse:
+    order = find_users_own_order_or_404(database_session, user, order_id)
+    current_time = clock.get_current_time_in_utc()
+    bring_order_status_up_to_date(database_session, order, current_time)  # judge it by where it REALLY is now
+    if order.status == STATUS_CANCELLED:
+        return build_order_details_for_the_user(order, current_time)  # cancelling twice changes nothing
+    if not check_if_order_can_still_be_cancelled(order.status):
+        raise BusinessRuleBrokenError(
+            "cannot_cancel_now",
+            f"Order {order.id} is {order.status}; it can only be cancelled before the restaurant starts cooking.",
+            409,
+            {"status": order.status},
+        )
+    was_cancelled = move_order_to_status(
+        database_session,
+        order,
+        STATUS_CANCELLED,
+        current_time,
+        cancelled_at=current_time,
+        cancel_reason=cancel_request.reason.strip(),
+    )
+    if not was_cancelled:  # its status changed in this very moment, so judge the new status instead
+        return cancel_order_if_cooking_has_not_started(database_session, user, order_id, cancel_request)
+    database_session.commit()
+    return build_order_details_for_the_user(order, current_time)
 
 
 def build_order_details_for_the_user(order: OrderTable, current_time, already_placed: bool = False) -> OrderDetailsResponse:

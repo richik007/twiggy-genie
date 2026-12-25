@@ -46,6 +46,7 @@ from app.schemas import (
     RestaurantSearchFilters,
     RestaurantSearchResponse,
 )
+from app.services.orders import list_users_favourite_dishes
 from app.settings import app_settings
 from app.untrusted_text import clean_dataset_text_before_any_ai_sees_it
 
@@ -163,6 +164,10 @@ def list_every_dish_that_can_be_delivered(
 ) -> list[DishInSearch]:
     user_map_point = find_users_map_point_for_distance_calculations(database_session, user, city)
     current_time = opening_hours.get_current_time_in_india()
+    times_ordered = {
+        favourite.dish_id: favourite.times_ordered
+        for favourite in list_users_favourite_dishes(database_session, user, how_many_dishes=200)
+    }
     dishes = []
     for restaurant in restaurants:
         distance_in_km = find_distance_in_km_from_user_to_restaurant(user_map_point, restaurant)
@@ -181,7 +186,7 @@ def list_every_dish_that_can_be_delivered(
                     distance_in_km=distance_in_km,
                     eta_min=calculate_delivery_eta_as_prep_time_plus_travel_time(dish.prep_time_min, distance_in_km),
                     total_for_one=total_for_one,
-                    times_ordered_before=0,  # past orders are counted once the orders table exists
+                    times_ordered_before=times_ordered.get(dish.id, 0),
                     is_over_budget=total_for_one > user.default_budget,
                 )
             )

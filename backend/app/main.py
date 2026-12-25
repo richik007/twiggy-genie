@@ -19,6 +19,7 @@ from app.errors import BusinessRuleBrokenError
 from app.routers.auth import router_for_login_and_signup
 from app.routers.cart import router_for_shopping_cart
 from app.routers.eval_tokens import router_for_hackathon_test_tokens
+from app.routers.orders import router_for_orders
 from app.routers.profile import router_for_my_profile
 from app.routers.restaurants import router_for_restaurants_and_menus
 from app.settings import app_settings
@@ -88,6 +89,7 @@ for one_router in (
     router_for_my_profile,
     router_for_restaurants_and_menus,
     router_for_shopping_cart,
+    router_for_orders,
     router_for_hackathon_test_tokens,
 ):
     twiggy_commerce_api.include_router(one_router)

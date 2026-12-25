@@ -148,6 +148,17 @@ def test_best_picks_come_with_reasons_that_are_facts(api_client_for_tests):
     assert best_pick["why"][1] == f"₹{total} with delivery and GST, ₹{400 - total} below your limit"
 
 
+def test_dishes_ordered_before_move_up(api_client_for_tests):
+    user = create_test_user_and_return_auth_headers(api_client_for_tests, diet="veg")
+    before = search(api_client_for_tests, user)["best_picks"][0]
+    api_client_for_tests.post("/api/cart/items", headers=user, json={"dish_id": "d2", "quantity": 3})
+    confirmation_id = api_client_for_tests.post("/api/orders/preview", headers=user).json()["confirmation_id"]
+    api_client_for_tests.post("/api/orders", headers=user, json={"confirmation_id": confirmation_id})
+    after = search(api_client_for_tests, user)["best_picks"][0]
+    assert before["dish_id"] != "d2" and after["dish_id"] == "d2"
+    assert after["why"][0] == "you ordered it 3 times before"
+
+
 def test_a_word_in_a_restaurants_name_is_not_a_dish(api_client_for_tests):
     user = create_test_user_and_return_auth_headers(api_client_for_tests)
     assert collect_ids(search(api_client_for_tests, user, query="something sweet")) == {"d11"}  # a dessert
