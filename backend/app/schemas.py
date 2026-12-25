@@ -115,3 +115,109 @@ class LoginSuccessResponse(BaseModel):
 
 class EvalTokenResponse(BaseModel):
     token: str
+
+
+# ---------- search and menus ----------
+
+
+class RestaurantSearchFilters(BaseModel):
+    query: str | None = Field(None, max_length=200, description="Free text, e.g. 'paneer', 'biryani', 'spicy'.")
+    city: str | None = Field(None, max_length=80, description="Defaults to the user's profile city.")
+    cuisine: str | None = Field(None, max_length=80)
+    veg_only: bool = False
+    max_price: int | None = Field(None, ge=0, description="Highest price of one dish, in rupees.")
+    max_total: int | None = Field(None, ge=0, description="Highest full bill for one portion: dish + delivery + GST.")
+    min_rating: float | None = Field(None, ge=0, le=5)
+    max_eta_min: int | None = Field(None, ge=1, le=240, description="Delivery time limit: prep + travel.")
+    min_spice: int | None = Field(None, ge=0, le=5)
+    max_spice: int | None = Field(None, ge=0, le=5)
+    avoid_allergens: list[str] = Field(default_factory=list, max_length=20)
+    open_now: bool = True
+    sort_by: Literal["relevance", "rating", "eta", "price"] = "relevance"
+    limit: int = Field(10, ge=1, le=30)
+
+
+class DishSummaryForThisUser(BaseModel):
+    dish_id: str
+    name: str
+    price: int
+    diet_type: str
+    is_jain: bool
+    spice_level: int
+    allergens: list[str]
+    usually_also_contains: list[str] = Field(description="Not on the label, but nearly every recipe for this dish has it.")
+    prep_time_min: int
+    eta_min: int
+    rating: float
+
+
+class OneRestaurantInSearchResults(BaseModel):
+    restaurant_id: str
+    name: str
+    city: str
+    area: str
+    cuisines: list[str]
+    rating: float
+    is_open: bool
+    distance_km: float
+    eta_min: int
+    min_price: int
+    match_count: int
+    top_dishes: list[DishSummaryForThisUser]
+
+
+class BestPickResponse(BaseModel):
+    dish_id: str
+    name: str
+    diet_type: str
+    restaurant_name: str
+    total_for_one: int
+    why: list[str] = Field(description="Facts, not opinions. Give the user these reasons and no others.")
+
+
+class ClosestDishResponse(BaseModel):
+    limit: str = Field(description="The one limit to relax, e.g. 'max_eta_min'.")
+    asked_for: str
+    closest: str
+    dish_id: str
+    name: str
+    restaurant_name: str
+    total_for_one: int
+
+
+class RestaurantSearchResponse(BaseModel):
+    city: str
+    diet_applied: str
+    allergens_avoided: list[str]
+    count: int
+    best_picks: list[BestPickResponse] = Field(description="The best dish of the best restaurants, best first.")
+    results: list[OneRestaurantInSearchResults]
+    words_without_a_match: list[str] = Field(description="Search words that none of these dishes match. Tell the user.")
+    hidden_because_unsafe: int = Field(description="Dishes that match just as well, but break the user's diet or allergens.")
+    why_hidden: list[str]
+    closest_if_nothing_fits: list[ClosestDishResponse] = Field(description="Offer one of these if count is 0.")
+    cuisines_here: list[str] = Field(description="Only if count is 0: what the restaurants in reach serve.")
+
+
+class MenuDishWithSafetyVerdict(DishSummaryForThisUser):
+    description: str
+    description_hidden_for_safety: bool
+    is_available: bool
+    safe_for_you: bool
+    blocked_reasons: list[str]
+
+
+class RestaurantMenuResponse(BaseModel):
+    restaurant_id: str
+    name: str
+    description: str
+    description_hidden_for_safety: bool
+    city: str
+    area: str
+    cuisines: list[str]
+    rating: float
+    is_open: bool
+    opens_at: str | None
+    closes_at: str | None
+    distance_km: float
+    items: list[MenuDishWithSafetyVerdict]
