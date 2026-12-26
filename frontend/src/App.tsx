@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { callApi, forgetLoginToken, readSavedLoginToken, ServerProblem } from "./api";
 import { LoginAndSignupPage } from "./LoginAndSignupPage";
+import { OrderingPage } from "./OrderingPage";
 import type { UserProfile } from "./types";
 import { nameOfOpenChatInBrowser } from "./useGenieChat";
 
@@ -44,9 +45,6 @@ export function App() {
   }
   if (!user) return <LoginAndSignupPage onLoggedIn={setUser} />;
   return (
-    <div className="page-message">
-      <p>Welcome, {user.name}. The ordering page comes next.</p>
-      <button className="main-button" onClick={logOut}>Log out</button>
-    </div>
+    <OrderingPage key={user.id} user={user} onUserChanged={setUser} onLogOut={logOut} onLoginExpired={forgetUserOnThisComputer} />
   );
 }
