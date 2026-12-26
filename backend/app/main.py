@@ -16,29 +16,35 @@ from app.database import create_database_session
 from app.dataset_loader import fill_database_with_restaurants_if_it_is_empty
 from app.dependencies import DatabaseSession
 from app.errors import BusinessRuleBrokenError
+from app.mcp_server import add_mcp_endpoint_to_app, build_twiggy_mcp_server
 from app.routers.auth import router_for_login_and_signup
 from app.routers.cart import router_for_shopping_cart
 from app.routers.eval_tokens import router_for_hackathon_test_tokens
 from app.routers.orders import router_for_orders
 from app.routers.profile import router_for_my_profile
 from app.routers.restaurants import router_for_restaurants_and_menus
+from app.server_shutdown import listen_for_stop_signals
 from app.settings import app_settings
 
-# Print our own INFO lines. Python hides everything below WARNING by default.
+# Print our own INFO lines, such as one per MCP tool call. Python hides everything below WARNING by default.
 twiggys_own_log = logging.getLogger("app")
 twiggys_own_log.setLevel(logging.INFO)
-twiggys_own_log.propagate = False
+twiggys_own_log.propagate = False  # the MCP SDK also prints everything that reaches the root log, so lines came twice
 twiggys_own_log.addHandler(logging.StreamHandler())
 twiggys_own_log.handlers[0].setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
 
 
 @asynccontextmanager
-async def run_setup_when_server_starts(_fastapi_app: FastAPI):
+async def run_setup_when_server_starts(fastapi_app: FastAPI):
+    listen_for_stop_signals()
     # Tables are created by Alembic migrations (alembic upgrade head), never here.
     if app_settings.fill_empty_database_with_restaurants_on_startup:
         with create_database_session() as startup_database_session:
             fill_database_with_restaurants_if_it_is_empty(startup_database_session)
-    yield
+    mcp_server = build_twiggy_mcp_server()
+    async with mcp_server.session_manager.run():
+        fastapi_app.state.mcp_session_manager = mcp_server.session_manager
+        yield
 
 
 twiggy_commerce_api = FastAPI(title="Twiggy Commerce API", version="1.0.0", lifespan=run_setup_when_server_starts)
@@ -93,3 +99,4 @@ for one_router in (
     router_for_hackathon_test_tokens,
 ):
     twiggy_commerce_api.include_router(one_router)
+add_mcp_endpoint_to_app(twiggy_commerce_api)
