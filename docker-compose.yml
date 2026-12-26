@@ -1,0 +1,43 @@
+# Runs everything on your laptop with one command:  docker compose up --build
+# A local Postgres stands in for Supabase, so you can develop offline and never touch real data.
+
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: twiggy
+      POSTGRES_PASSWORD: twiggy_local_only
+      POSTGRES_DB: twiggy
+    ports:
+      - "127.0.0.1:5432:5432"  # so you can connect from your laptop (psql, DBeaver, tests), but nobody else on your Wi-Fi can
+    volumes:
+      - twiggy_database_files:/var/lib/postgresql/data   # data survives `docker compose down`
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twiggy -d twiggy"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    env_file:
+      - path: backend/.env         # your LLM_API_KEY
+        required: false
+    environment:                   # these win over backend/.env
+      DATABASE_URL: postgresql://twiggy:twiggy_local_only@database:5432/twiggy
+      AUTO_SEED: "true"
+      CORS_ORIGINS: http://localhost:5173
+      ORDER_SIMULATOR_SPEED: "10"    # local demos: a 30-minute delivery plays out in 3 minutes
+    ports:
+      - "8000:8000"
+    read_only: true                # the same strict rules as on Kubernetes: no writing to the disk, no special rights
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 40s         # time to finish running replies
+    depends_on:
+      database:
+        condition: service_healthy   # wait until Postgres accepts connections
+
+volumes:
+  twiggy_database_files:

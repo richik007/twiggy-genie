@@ -1,0 +1,17 @@
+# Files Docker must NOT copy into the image: secrets, local databases, caches, tests.
+.git
+.github
+k8s
+*.md
+**/.env
+**/*.db
+**/.venv
+**/venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/node_modules
+frontend/dist
+backend/tests
+backend/evals
+_old_files
