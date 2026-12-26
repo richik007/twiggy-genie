@@ -1,0 +1,5 @@
+# kubectl apply -k k8s/app     Which image to run is decided here, in one place.
+resources: [twiggy.yaml]
+images:
+  - name: ghcr.io/richik007/twiggy-genie/api
+    newTag: latest     # better: an exact version from CI, like sha-1a2b3c4. "latest" can't be rolled back

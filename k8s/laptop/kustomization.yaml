@@ -1,0 +1,14 @@
+# The same setup on your laptop, with a small cluster inside Docker (https://kind.sigs.k8s.io) and its own database:
+#   docker build -t twiggy:local .
+#   kind create cluster
+#   kind load docker-image twiggy:local
+#   kubectl apply -k k8s/laptop
+#   kubectl -n twiggy rollout status deployment/twiggy
+#   kubectl -n twiggy port-forward service/twiggy 8000:80      then open http://localhost:8000
+# With Genie:  kubectl -n twiggy set env deployment/twiggy LLM_API_KEY=...
+# Remove everything:  kind delete cluster
+resources: [../app, database.yaml]
+images:
+  - name: ghcr.io/richik007/twiggy-genie/api
+    newName: twiggy
+    newTag: local

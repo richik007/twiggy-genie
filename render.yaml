@@ -1,0 +1,28 @@
+# Puts Twiggy online with Render (https://render.com): New -> Blueprint -> choose this repository.
+# Render builds the Dockerfile and asks for the two values marked "sync: false". They are secrets and never belong in Git.
+
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    plan: free                        # sleeps after 15 minutes without visitors, then needs about a minute to wake up
+    region: singapore                 # choose the same region for the database: every search asks it several times
+    healthCheckPath: /health
+    autoDeployTrigger: commit         # every push to main goes online
+    envVars:
+      - key: DATABASE_URL             # Supabase -> Connect -> Session pooler
+        sync: false
+      - key: LLM_API_KEY              # https://aistudio.google.com/apikey
+        sync: false
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: LLM_BACKUP_MODEL
+        value: gemini-3.5-flash
+      - key: AUTO_SEED                # fills the empty database with the dataset on the first start
+        value: "true"
+      - key: ENABLE_EVAL_ENDPOINT     # the hackathon's tests need it; turn it off after judging
+        value: "true"
+      - key: ENFORCE_OPEN_HOURS
+        value: "false"
+      - key: MAX_DATABASE_CONNECTIONS # old and new copy run together during an update, and Supabase allows 15 in total
+        value: "7"

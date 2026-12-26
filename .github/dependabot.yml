@@ -1,0 +1,19 @@
+# Dependabot opens pull requests with newer versions once a month. CI then tests them like any other change.
+# It waits a week after a release, because most poisoned releases are discovered within days.
+# Python libraries aren't listed: they are updated by making requirements.lock again (see its first lines).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { all-actions: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { all-npm: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }

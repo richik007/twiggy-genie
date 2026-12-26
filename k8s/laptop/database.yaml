@@ -1,0 +1,41 @@
+# Only for a laptop: a throw-away Postgres and its password. Real data belongs in Supabase, and real passwords never in Git.
+apiVersion: v1
+kind: Namespace
+metadata: { name: twiggy }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: twiggy-secrets, namespace: twiggy }
+stringData:
+  DATABASE_URL: postgresql://twiggy:twiggy_local_only@database:5432/twiggy
+  ENFORCE_OPEN_HOURS: "false"    # so you (and the automatic check in CI) can also order at night
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: database, namespace: twiggy }
+spec:
+  selector:
+    matchLabels: { app: database }
+  template:
+    metadata:
+      labels: { app: database }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_USER, value: twiggy }
+            - { name: POSTGRES_PASSWORD, value: twiggy_local_only }
+            - { name: POSTGRES_DB, value: twiggy }
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "twiggy", "-d", "twiggy"] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: database, namespace: twiggy }
+spec:
+  selector: { app: database }
+  ports:
+    - port: 5432

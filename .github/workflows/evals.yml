@@ -1,0 +1,52 @@
+# Measures the real AI model: 40 official intents and our own conversations. Started by hand, because it costs tokens:
+#   GitHub -> Actions -> Evals -> Run workflow
+# Needs the secret LLM_API_KEY: Settings -> Secrets and variables -> Actions -> New repository secret.
+
+name: Evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Run only the first N intents and the first N conversations (there are 40 and 7)
+        type: number
+        default: 40
+      pause:
+        description: Seconds between two of them, for free-tier rate limits
+        type: number
+        default: 5
+      model:
+        description: Model name (empty = the one in settings.py)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals                         # one at a time: two runs would share one rate limit
+
+jobs:
+  evals:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: pip install --quiet -r requirements.lock
+      - name: Run the evals
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ inputs.model }}
+          LIMIT: ${{ inputs.limit }}
+          PAUSE: ${{ inputs.pause }}
+        run: python -m scripts.run_evals --limit "$LIMIT" --pause "$PAUSE"
+      - name: Show the results on the run's page
+        run: cat evals/results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: eval-results, path: backend/evals/results.md }

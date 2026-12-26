@@ -1,0 +1,135 @@
+# Runs Twiggy on Kubernetes, with at least two copies, so one can stop without anybody noticing.
+#   kubectl create namespace twiggy
+#   kubectl -n twiggy create secret generic twiggy-secrets --from-literal=DATABASE_URL=... --from-literal=LLM_API_KEY=...
+#   kubectl apply -k k8s/app
+# On your laptop, without any account: see k8s/laptop/kustomization.yaml.
+
+apiVersion: v1
+kind: ConfigMap              # settings that are no secret; the secret ones are in twiggy-secrets
+metadata:
+  name: twiggy-settings
+  namespace: twiggy
+data:
+  RUN_MIGRATIONS_ON_START: "false"     # the init container below does it
+  MAX_DATABASE_CONNECTIONS: "3"        # per copy. 3 copies + 1 extra during an update need 12, and Supabase's session pooler allows 15
+  ENABLE_EVAL_ENDPOINT: "true"         # the hackathon's tests need it. Set to "false" after judging: it creates users for anyone
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: twiggy
+  namespace: twiggy
+spec:
+  # No "replicas" here: the HorizontalPodAutoscaler below decides how many copies run.
+  selector:
+    matchLabels: { app: twiggy }
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }    # start a new copy first, stop an old one only when the new one is ready
+  template:
+    metadata:
+      labels: { app: twiggy }
+    spec:
+      terminationGracePeriodSeconds: 40    # a stopping copy needs up to 5 + 25 seconds (see start_server.sh), plus spare time
+      automountServiceAccountToken: false  # Twiggy never talks to Kubernetes, so it gets no key for it
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:           # copies on different machines, if there are several
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: twiggy }
+      initContainers:
+        - name: migrate                    # finishes before the server starts. Copies that start together wait for each other
+          image: &twiggy_image ghcr.io/richik007/twiggy-genie/api
+          command: ["alembic", "upgrade", "head"]
+          envFrom: &twiggy_environment
+            - configMapRef: { name: twiggy-settings }
+            - secretRef: { name: twiggy-secrets }
+          securityContext: &no_privileges
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources: &twiggy_resources     # measured: 190 MB, idle or busy. One search takes 0.02 s of CPU
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { memory: 512Mi }
+      containers:
+        - name: twiggy
+          image: *twiggy_image
+          envFrom: *twiggy_environment
+          securityContext: *no_privileges
+          resources: *twiggy_resources
+          ports:
+            - { name: http, containerPort: 8000 }
+          startupProbe:      # up to 60 s to start; the other probes wait for it
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:     # the process hangs: restart it. Doesn't look at the database, or a database problem would restart us
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:    # can't reach the database: send people to another copy, but don't restart
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - { name: temporary-files, mountPath: /tmp }    # the only place it may write
+      volumes:
+        - name: temporary-files
+          emptyDir: {}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler    # needs the metrics-server, which most clusters have. Without it, two copies run
+metadata:
+  name: twiggy
+  namespace: twiggy
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: twiggy }
+  minReplicas: 2
+  maxReplicas: 3                 # more need more database connections: see MAX_DATABASE_CONNECTIONS
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget        # when a machine is emptied for maintenance, one copy must stay
+metadata:
+  name: twiggy
+  namespace: twiggy
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: twiggy }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: twiggy
+  namespace: twiggy
+spec:
+  selector: { app: twiggy }
+  ports:
+    - { port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress                    # works with any controller. (The well-known ingress-nginx was retired in March 2026.)
+metadata:
+  name: twiggy
+  namespace: twiggy
+spec:
+  # For https, which the browser's microphone needs, create the certificate's secret (cert-manager can do it) and add:
+  # tls: [{ hosts: [twiggy.example.com], secretName: twiggy-certificate }]
+  rules:
+    - host: twiggy.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: twiggy, port: { number: 80 } }
