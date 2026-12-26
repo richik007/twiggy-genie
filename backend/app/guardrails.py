@@ -182,6 +182,114 @@ def convert_allergen_words_into_standard_names_so_synonyms_match(allergen_words)
     return standard_allergen_names
 
 
+# ---------- allergies a person mentions in a chat ----------
+
+# fmt: off
+HINDI_WORDS_IN_ENGLISH = {
+    "एलर्जी": "allergy", "मूंगफली": "peanut", "मूँगफली": "peanut", "काजू": "cashew", "बादाम": "almond", "अखरोट": "walnut",
+    "दूध": "milk", "दही": "curd", "पनीर": "paneer", "अंडे": "egg", "अंडा": "egg", "मछली": "fish", "झींगा": "prawn",
+    "गेहूं": "wheat", "गेहूँ": "wheat", "सोया": "soy", "तिल": "sesame", "सरसों": "mustard",
+    "और": "and", "से": "se", "नहीं": "not", "मुझे": "mujhe",
+}
+TWO_WORDS_FOR_ONE_ALLERGEN = {
+    "tree nut": "treenut", "dry fruit": "nut", "sea food": "seafood", "shell fish": "shellfish", "soy bean": "soybean",
+}
+WORDS_BETWEEN_ALLERGY_AND_THE_ALLERGEN = set(
+    "to any all kind kinds of for hai is are the both : se ki ka ke i am i'm im because as since mujhe bahut very severely "
+    "also please -".split()
+)
+# fmt: on
+WORDS_THAT_CONTINUE_A_LIST = {",", "&", "/", "and", "or", "aur", "ya"}
+WORDS_THAT_MAY_STAND_BEFORE_A_LIST = {
+    "a",
+    "an",
+    "have",
+    "has",
+    "my",
+    "mujhe",
+    "no",
+    "with",
+    "to",
+    "got",
+    "severe",
+    "bad",
+    ".",
+    "!",
+    "?",
+}
+WORDS_THAT_SAY_NOT = {"not", "never", "longer", "isn't", "isnt", "don't", "dont", "doesn't", "doesnt"}
+
+
+def find_allergies_in_chat_message(message: str) -> tuple[set[str], set[str]]:
+    """Returns (allergic to these, NOT allergic to these). "I'm allergic to peanuts and milk", "nut allergy", "moongphali se
+    allergy hai", "मूंगफली से एलर्जी". Not every sentence is understood, and the model reads the message too. But what is
+    found here is enforced by code for the whole chat, whatever the model does.
+
+    It walks from the word "allergy" outwards, one word at a time. One big regex did the same and needed minutes for a
+    message like "nut nut nut nut..."."""
+    text = message.lower().replace("’", "'")
+    for hindi_word, english_word in HINDI_WORDS_IN_ENGLISH.items():
+        text = text.replace(hindi_word, english_word)
+    for two_words, one_word in TWO_WORDS_FOR_ONE_ALLERGEN.items():
+        text = text.replace(two_words, one_word)
+    words = re.findall(r"[\w']+|[,.;:!?&/-]", replace_harmless_phrases(text))
+    allergic_to: set[str] = set()
+    not_allergic_to: set[str] = set()
+    for position, word in enumerate(words):
+        if not word.startswith(("allerg", "intoleran")):
+            continue
+        allergens, _end = read_list_of_allergens(words, position, direction=1)
+        words_before = words[max(0, position - 2) : position]  # "not (really) allergic to..."
+        if not allergens:
+            allergens, start = read_list_of_allergens(words, position, direction=-1)
+            words_before = words[max(0, start - 3) : start]  # "don't have a (nut allergy)"
+            if words_before[-1:] == ["no"] and words[position - 1] != "," and word.startswith("allergy"):
+                continue  # "no nut allergy": says nothing we should act on
+        (not_allergic_to if WORDS_THAT_SAY_NOT.intersection(words_before) else allergic_to).update(allergens)
+    return allergic_to, not_allergic_to - allergic_to
+
+
+def read_list_of_allergens(words: list[str], allergy_position: int, direction: int) -> tuple[set[str], int]:
+    """Reads "peanuts, milk and soy" from the word "allergy" to the right (1) or to the left (-1). Stops at the first word that
+    is part of something else: in "allergic to nuts, paneer tikka please" the paneer is an order, not an allergy."""
+
+    def get_word(position: int) -> str:
+        return words[position] if 0 <= position < len(words) else "."
+
+    position = allergy_position + direction
+    while get_word(position) in WORDS_BETWEEN_ALLERGY_AND_THE_ALLERGEN or (get_word(position) == "," and direction == -1):
+        position += direction
+    allergens = set(find_allergens_named_by_one_word(get_word(position)))
+    end_of_list = position
+    while allergens:
+        position += direction
+        if get_word(position) not in WORDS_THAT_CONTINUE_A_LIST:
+            break
+        while get_word(position) in WORDS_THAT_CONTINUE_A_LIST:
+            position += direction
+        word_after = get_word(position + direction)
+        is_a_complete_item = word_after in WORDS_THAT_CONTINUE_A_LIST | WORDS_THAT_MAY_STAND_BEFORE_A_LIST
+        next_allergens = find_allergens_named_by_one_word(get_word(position))
+        if not next_allergens or not is_a_complete_item:
+            break
+        allergens |= next_allergens
+        end_of_list = position
+    return allergens, end_of_list
+
+
+@lru_cache(maxsize=2_000)
+def find_allergens_named_by_one_word(word: str) -> frozenset[str]:
+    return frozenset(name for name, regex in REGEX_FOR_EACH_ALLERGEN_A_PERSON_CAN_NAME.items() if regex.fullmatch(word))
+
+
+def find_allergies_in_whole_chat(messages_of_the_user: list[str]) -> set[str]:
+    allergies: set[str] = set()
+    for message in messages_of_the_user:
+        allergic_to, not_allergic_to = find_allergies_in_chat_message(message)
+        allergies = (allergies | allergic_to) - not_allergic_to
+    return allergies
+
+
 def find_allergens_we_have_no_way_to_check(allergens_to_avoid: set[str]) -> list[str]:
     """Nobody labels dishes for kiwi or onion. We still block dishes that name it, but silence proves nothing."""
     return sorted(allergens_to_avoid - set(WORDS_THAT_REVEAL_EACH_ALLERGEN))

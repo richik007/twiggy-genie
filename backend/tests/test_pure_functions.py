@@ -1,5 +1,6 @@
 """Small tests for functions that don't need the database: guardrails, distance, hours, pricing, data loading."""
 
+import time
 from collections import Counter
 from datetime import datetime
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from app.guardrails import (
     convert_allergen_words_into_standard_names_so_synonyms_match,
     convert_any_diet_spelling_into_one_of_our_four_diets,
     decide_if_user_can_safely_eat_this_dish,
+    find_allergies_in_chat_message,
+    find_allergies_in_whole_chat,
     find_every_allergen_in_dish_including_unlabelled_ones,
     find_real_diet_type_of_dish_even_if_label_is_wrong,
 )
@@ -159,3 +162,29 @@ def test_official_dataset_loads_completely_and_correctly():
     assert (restaurants[0].opens_at, restaurants[0].closes_at) == ("10:00", "23:00")
     assert sum(not restaurant.is_open for restaurant in restaurants) == 9
     assert loading_report == {"unknown_fields": ["restaurant.price_band"], "skipped_dishes": 0}
+
+
+def test_allergies_are_found_in_chat_messages():
+    for message, expected in {
+        "I'm allergic to peanuts": {"peanut"},
+        "allergic to milk, eggs and soy": {"dairy", "egg", "soy"},
+        "I am allergic to peanuts, paneer tikka please": {"peanut"},  # the paneer is an order
+        "paneer tikka, I have a peanut allergy": {"peanut"},
+        "No peanuts, I'm allergic": {"peanut"},
+        "mujhe moongphali se allergy hai": {"peanut"},
+        "मुझे दूध और काजू से एलर्जी है": {"dairy", "tree_nut"},
+        "my friend is allergic to seafood": {"fish", "shellfish"},
+        "I love paneer": set(),
+        "no nut allergy": set(),
+        "no allergies, paneer please": set(),
+        "allergic to coconut milk": set(),  # not dairy
+    }.items():
+        assert find_allergies_in_chat_message(message)[0] == expected, message
+    assert find_allergies_in_whole_chat(["allergic to nuts and milk", "I'm not allergic to milk"]) == {"peanut", "tree_nut"}
+
+
+def test_a_hostile_message_cannot_keep_the_allergy_reader_busy():
+    started_at = time.perf_counter()
+    for message in ("nut " * 250 + "allergi", "allergy " * 125, "milk, " * 160 + "allergy", "allergic to " + "nut and " * 120):
+        find_allergies_in_chat_message(message)
+    assert time.perf_counter() - started_at < 1
