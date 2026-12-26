@@ -379,3 +379,20 @@ class OneFoodSafetyDecisionResponse(BaseModel):
     reasons: list[str]
     evidence: list[dict]
     decided_at: datetime
+
+
+# ---------- Genie ----------
+
+
+class GenieChatRequestBody(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=64, description="Same id = same conversation.")
+    message: str = Field(min_length=1, max_length=1000)
+    spoken: bool = Field(False, description="True if a microphone heard it. A spoken yes can't place an order.")
+
+
+class OneChatInListResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    chat_id: str
+    title: str
+    updated_at: datetime

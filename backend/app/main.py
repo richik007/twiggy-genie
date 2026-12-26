@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, TimeoutError
 
@@ -20,11 +21,12 @@ from app.mcp_server import add_mcp_endpoint_to_app, build_twiggy_mcp_server
 from app.routers.auth import router_for_login_and_signup
 from app.routers.cart import router_for_shopping_cart
 from app.routers.eval_tokens import router_for_hackathon_test_tokens
+from app.routers.genie import router_for_genie
 from app.routers.orders import router_for_orders
 from app.routers.profile import router_for_my_profile
 from app.routers.restaurants import router_for_restaurants_and_menus
 from app.server_shutdown import listen_for_stop_signals
-from app.settings import app_settings
+from app.settings import BACKEND_FOLDER_SO_PATHS_WORK_FROM_ANY_FOLDER, app_settings
 
 # Print our own INFO lines, such as one per MCP tool call. Python hides everything below WARNING by default.
 twiggys_own_log = logging.getLogger("app")
@@ -32,6 +34,8 @@ twiggys_own_log.setLevel(logging.INFO)
 twiggys_own_log.propagate = False  # the MCP SDK also prints everything that reaches the root log, so lines came twice
 twiggys_own_log.addHandler(logging.StreamHandler())
 twiggys_own_log.handlers[0].setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+
+FOLDER_WITH_THE_BUILT_WEB_APP = BACKEND_FOLDER_SO_PATHS_WORK_FROM_ANY_FOLDER.parent / "frontend" / "dist"
 
 
 @asynccontextmanager
@@ -96,7 +100,12 @@ for one_router in (
     router_for_restaurants_and_menus,
     router_for_shopping_cart,
     router_for_orders,
+    router_for_genie,
     router_for_hackathon_test_tokens,
 ):
     twiggy_commerce_api.include_router(one_router)
 add_mcp_endpoint_to_app(twiggy_commerce_api)
+
+# Last, because "/" matches every path. Missing until the web app is built (npm run build), and then only /docs works.
+if FOLDER_WITH_THE_BUILT_WEB_APP.is_dir():
+    twiggy_commerce_api.mount("/", StaticFiles(directory=FOLDER_WITH_THE_BUILT_WEB_APP, html=True))
