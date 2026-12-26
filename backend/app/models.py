@@ -4,9 +4,9 @@ Column names stay short (email, price, city...) because they are the data itself
 table editor, in SQL, and in our JSON. Everything else (classes, relationships, helpers) is named in full.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import BaseClassForEveryDatabaseTable
@@ -243,3 +243,29 @@ class FoodSafetyDecisionTable(BaseClassForEveryDatabaseTable):
     reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
     evidence: Mapped[list[dict]] = mapped_column(JSON, default=list)
     decided_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
+
+
+class GenieChatTable(BaseClassForEveryDatabaseTable):
+    """One conversation with Genie. The user's browser makes up chat_id; it only has to be unique for that user."""
+
+    __tablename__ = "genie_chats"
+    __table_args__ = (UniqueConstraint("user_id", "chat_id", name="one_row_per_chat_of_a_user"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    chat_id: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(80))
+    messages: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    open_bill: Mapped[dict | None] = mapped_column(JSON)
+    answering_since: Mapped[datetime | None] = mapped_column(TimestampAlwaysStoredInUtc)
+    updated_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
+
+
+class MessagesSentTodayTable(BaseClassForEveryDatabaseTable):
+    """How many messages one user, or everybody together, sent to Genie on one day (Indian time)."""
+
+    __tablename__ = "messages_sent_today"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    who: Mapped[str] = mapped_column(String(40), primary_key=True)  # "user 5" or "everybody"
+    messages: Mapped[int]
