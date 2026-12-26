@@ -365,3 +365,17 @@ class ProfileForAssistantsResponse(BaseModel):
     allergens_twiggy_cannot_check: list[str] = Field(description="No restaurant labels dishes for these. Tell the user.")
     budget_per_order: int
     favourite_dishes: list[FavouriteDishResponse] = Field(description="Most ordered first. Still on the menu.")
+
+
+# ---------- food safety record ----------
+
+
+class OneFoodSafetyDecisionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    dish_id: str
+    dish_name: str
+    was_allowed: bool
+    reasons: list[str]
+    evidence: list[dict]
+    decided_at: datetime

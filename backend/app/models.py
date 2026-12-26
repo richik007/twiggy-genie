@@ -122,12 +122,16 @@ class CartTable(BaseClassForEveryDatabaseTable):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
     restaurant_id: Mapped[str | None] = mapped_column(ForeignKey("restaurants.id"))
+    allergens_from_chat: Mapped[list[str]] = mapped_column(JSON, default=list)  # "no peanuts today", for this cart only
+    version: Mapped[int] = mapped_column(Integer, default=1)
     updated_at: Mapped[datetime] = mapped_column(
         TimestampAlwaysStoredInUtc,
         default=current_time_in_utc_for_saving_timestamps,
         onupdate=current_time_in_utc_for_saving_timestamps,
     )
-
+    # Every save adds 1 to the version and only works if nobody else saved first ("WHERE version = 7"). So two requests
+    # that read the same cart can never both change it, or both order it: the slower one gets a StaleDataError.
+    __mapper_args__ = {"version_id_col": version}
     user_who_owns_cart: Mapped[UserAccountTable] = relationship(back_populates="shopping_cart_of_user")
     restaurant_this_cart_orders_from: Mapped[RestaurantTable | None] = relationship()
     dishes_in_cart: Mapped[list["CartItemTable"]] = relationship(
@@ -172,6 +176,9 @@ class OrderTable(BaseClassForEveryDatabaseTable):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # Unique, so even a bug in our code could not turn one confirmation into two orders. Empty only in orders placed
+    # before this column existed.
+    confirmation_id: Mapped[str | None] = mapped_column(String(40), unique=True, index=True)
     restaurant_id: Mapped[str] = mapped_column(String(64))
     restaurant_name: Mapped[str] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20), index=True)
@@ -221,3 +228,18 @@ class OrderStatusEventTable(BaseClassForEveryDatabaseTable):
     happened_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
 
     order_this_event_belongs_to: Mapped[OrderTable] = relationship(back_populates="status_history")
+
+
+class FoodSafetyDecisionTable(BaseClassForEveryDatabaseTable):
+    """One row each time a dish was checked before entering a cart: allowed or blocked, and the proof."""
+
+    __tablename__ = "food_safety_decisions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    dish_id: Mapped[str] = mapped_column(String(64))
+    dish_name: Mapped[str] = mapped_column(String(200))
+    was_allowed: Mapped[bool] = mapped_column(Boolean)
+    reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    evidence: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    decided_at: Mapped[datetime] = mapped_column(TimestampAlwaysStoredInUtc)
