@@ -2,7 +2,7 @@
 # Build:  docker build -t twiggy .        Run: docker compose up --build
 
 # Stage 1: build the React app. Only its finished files go into the final image.
-FROM node:22-slim AS web_app_builder
+FROM node:26-slim AS web_app_builder
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
