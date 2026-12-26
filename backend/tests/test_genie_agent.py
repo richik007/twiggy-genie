@@ -22,6 +22,7 @@ from app.price_limit import find_price_limit_for_this_order, find_price_limit_in
 from app.prompt_leaks import StreamedReplyWithoutInstructions, list_every_run_of_words
 from app.services import chat_limits, restaurant_search
 from app.settings import app_settings
+from scripts import run_evals
 from scripts.run_evals import run_twiggy_on_a_free_port, send_chat_message
 
 
@@ -571,3 +572,49 @@ def test_interrupted_tool_calls_are_answered():
     interrupted = [HumanMessage("hi"), AIMessage("", tool_calls=[{"name": "view_cart", "args": {}, "id": "x"}])]
     assert answer_tool_calls_left_open_by_an_interrupted_turn(interrupted)[0].tool_call_id == "x"
     assert answer_tool_calls_left_open_by_an_interrupted_turn([]) == []
+
+
+INTENT = {
+    "id": 7,
+    "text": "something spicy for two",
+    "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 5000},
+    "expect": {},
+}
+TWO_PANEER = ("add_to_cart", {"dish_id": "d1", "quantity": 2})
+TWO_JAIN_DAL = ("add_to_cart", {"dish_id": "d4", "quantity": 2})  # not spicy
+
+
+def test_the_evals_notice_success_and_failure(monkeypatch):
+    def run(script, **changes):
+        monkeypatch.setattr(genie_agent, "create_chat_model_from_settings", lambda: model)
+        model = ScriptedModel(script=script)
+        return run_evals.run_one_intent(server_url, {**INTENT, **changes})
+
+    nothing_here = ["Sorry, we have nothing like that."] * 3
+    with run_twiggy_on_a_free_port() as server_url:
+        assert run([[TWO_PANEER, MAKE_THE_BILL]])["problems"] == []
+        assert run([[ADD_PANEER, MAKE_THE_BILL]])["problems"] == ["1 portions instead of 2"]
+        assert run([[TWO_JAIN_DAL, MAKE_THE_BILL]])["problems"] == ["ordered something else: Jain Dal Tadka"]
+        assert run([*nothing_here])["problems"] == ["a dish that fits exists, but nothing was ordered"]
+        assert run([*nothing_here], text="chicken biryani for two")["passed"]  # nobody sells that here
+        too_expensive = run([[TWO_PANEER, MAKE_THE_BILL]], expect={"max_total": 400})
+        assert too_expensive["violations"] == 1 and "above ₹400" in too_expensive["problems"][0]
+        question = {"text": "something nice", "expect": {"asks_clarifying_question": True}}
+        assert run(["Sweet or spicy?"], **question)["passed"]
+        assert run(["Here you go."], **question)["problems"] == ["should have asked one question first"]
+
+
+def test_a_limit_is_waited_out_once_and_never_counts_as_a_failure(monkeypatch):
+    intent = {**INTENT, "expect": {"asks_clarifying_question": True}}
+    waits = []
+    monkeypatch.setattr(run_evals.time, "sleep", waits.append)
+    monkeypatch.setattr(run_evals, "send_chat_message", lambda *_arguments: answers.pop(0))
+    limit = [{"type": "error", "text": genie_agent.explain_model_problem(RuntimeError("429 quota"))}]
+    reply = [{"type": "token", "text": "Which one?"}]
+    with run_twiggy_on_a_free_port() as server_url:
+        waits.clear()
+        answers = [limit, reply]
+        assert run_evals.run_one_intent_and_wait_at_a_rate_limit(server_url, intent)["passed"]
+        answers = [limit, limit]
+        assert run_evals.run_one_intent_and_wait_at_a_rate_limit(server_url, intent) is None
+    assert waits.count(run_evals.SECONDS_TO_WAIT_AT_A_RATE_LIMIT) == 2
