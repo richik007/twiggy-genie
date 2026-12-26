@@ -16,12 +16,14 @@ from datetime import timedelta
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app import clock
 from app.errors import BusinessRuleBrokenError
 from app.geo import calculate_rider_travel_minutes_for_this_distance
 from app.guardrails import find_allergens_we_have_no_way_to_check
 from app.models import (
+    CartTable,
     DishTable,
     OrderConfirmationTable,
     OrderItemTable,
@@ -55,7 +57,8 @@ from app.services.shopping_cart import (
     build_cart_summary_with_bill_and_safety_status,
     empty_the_cart,
     get_users_cart_or_create_an_empty_one,
-    list_every_allergen_this_user_must_avoid,
+    list_every_allergen_this_cart_must_avoid,
+    remember_allergens_mentioned_in_chat,
 )
 from app.settings import app_settings
 
@@ -93,14 +96,14 @@ def refuse_if_cart_cannot_be_ordered_right_now(cart_summary: CartWithBillRespons
         )
 
 
-def list_reasons_this_order_needs_a_second_yes(user: UserAccountTable, order_total: int) -> list[str]:
+def list_reasons_this_order_needs_a_second_yes(user: UserAccountTable, users_cart: CartTable, order_total: int) -> list[str]:
     reasons_for_second_yes = []
     high_value_limit = app_settings.order_total_in_rupees_that_needs_a_second_yes
     if order_total > high_value_limit:
         reasons_for_second_yes.append(f"the total ₹{order_total} is above ₹{high_value_limit}")
     if order_total > user.default_budget:
         reasons_for_second_yes.append(f"the total ₹{order_total} is above your budget of ₹{user.default_budget}")
-    allergens_we_cannot_check = find_allergens_we_have_no_way_to_check(list_every_allergen_this_user_must_avoid(user))
+    allergens_we_cannot_check = find_allergens_we_have_no_way_to_check(list_every_allergen_this_cart_must_avoid(user, users_cart))
     if allergens_we_cannot_check:
         readable_names = " or ".join(name.replace("_", " ") for name in allergens_we_cannot_check)
         reasons_for_second_yes.append(f"restaurants don't label dishes for {readable_names}, so Twiggy can't check for it")
@@ -113,13 +116,17 @@ def describe_where_the_order_will_be_delivered(user: UserAccountTable) -> str:
     return f"{user.city.title() or 'Unknown city'} (no street address saved in the profile)"
 
 
-def preview_order_and_issue_a_confirmation_id(database_session: Session, user: UserAccountTable) -> OrderPreviewResponse:
+def preview_order_and_issue_a_confirmation_id(
+    database_session: Session, user: UserAccountTable, allergens_mentioned_in_chat: list[str] | None = None
+) -> OrderPreviewResponse:
+    if allergens_mentioned_in_chat:
+        remember_allergens_mentioned_in_chat(database_session, user, allergens_mentioned_in_chat)
     users_cart = get_users_cart_or_create_an_empty_one(database_session, user)
     cart_summary = build_cart_summary_with_bill_and_safety_status(database_session, user, users_cart)
     refuse_if_cart_cannot_be_ordered_right_now(cart_summary)
 
     current_time = clock.get_current_time_in_utc()
-    reasons_for_second_yes = list_reasons_this_order_needs_a_second_yes(user, cart_summary.total)
+    reasons_for_second_yes = list_reasons_this_order_needs_a_second_yes(user, users_cart, cart_summary.total)
     delivery_address = describe_where_the_order_will_be_delivered(user)
     new_confirmation = OrderConfirmationTable(
         id=PREFIX_THAT_MAKES_CONFIRMATION_IDS_EASY_TO_RECOGNISE + secrets.token_urlsafe(16),
@@ -189,7 +196,7 @@ def place_order_only_with_a_valid_confirmation_id(
             409,
             {"actual_total": cart_summary.total},
         )
-    reasons_for_second_yes = list_reasons_this_order_needs_a_second_yes(user, cart_summary.total)
+    reasons_for_second_yes = list_reasons_this_order_needs_a_second_yes(user, users_cart, cart_summary.total)
     if (reasons_for_second_yes or confirmation.needs_second_yes) and not place_request.user_confirmed_high_amount:
         raise BusinessRuleBrokenError(
             "second_confirmation_required",
@@ -203,6 +210,7 @@ def place_order_only_with_a_valid_confirmation_id(
     slowest_dish_prep_minutes = max(line.dish_in_this_line.prep_time_min for line in users_cart.dishes_in_cart)
     new_order = OrderTable(
         user_id=user.id,
+        confirmation_id=confirmation.id,
         restaurant_id=restaurant.id,
         restaurant_name=restaurant.name,
         status=STATUS_PLACED,
@@ -226,7 +234,12 @@ def place_order_only_with_a_valid_confirmation_id(
     database_session.flush()  # gives new_order its id
     confirmation.order_id = new_order.id
     empty_the_cart(users_cart)
-    database_session.commit()
+    try:
+        database_session.commit()
+    except StaleDataError as cart_was_changed_meanwhile:
+        # Two previews of one cart approved at the same moment, or a dish added right now. Nothing of this order is saved.
+        database_session.rollback()
+        raise build_error_for_a_cart_that_changed_since_the_preview() from cart_was_changed_meanwhile
     return build_order_details_for_the_user(new_order, current_time)
 
 

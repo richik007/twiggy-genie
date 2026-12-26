@@ -1,9 +1,13 @@
 """The logged-in user's own profile."""
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
+from sqlalchemy import select
 
 from app.dependencies import DatabaseSession, LoggedInUser
-from app.schemas import ProfileUpdateRequestBody, UserProfileResponse
+from app.models import FoodSafetyDecisionTable
+from app.schemas import OneFoodSafetyDecisionResponse, ProfileUpdateRequestBody, UserProfileResponse
 from app.services.user_accounts import update_only_the_profile_fields_the_user_sent
 
 router_for_my_profile = APIRouter(prefix="/api/me", tags=["profile"])
@@ -20,3 +24,15 @@ def update_my_profile(
 ) -> UserProfileResponse:
     updated_user = update_only_the_profile_fields_the_user_sent(database_session, logged_in_user, profile_changes)
     return UserProfileResponse.model_validate(updated_user)
+
+
+@router_for_my_profile.get("/safety-decisions", response_model=list[OneFoodSafetyDecisionResponse])
+def show_why_dishes_were_allowed_or_blocked(
+    logged_in_user: LoggedInUser, database_session: DatabaseSession, limit: Annotated[int, Query(ge=1, le=100)] = 20
+):
+    return database_session.scalars(
+        select(FoodSafetyDecisionTable)
+        .where(FoodSafetyDecisionTable.user_id == logged_in_user.id)
+        .order_by(FoodSafetyDecisionTable.id.desc())
+        .limit(limit)
+    ).all()
