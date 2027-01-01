@@ -10,7 +10,7 @@ COPY frontend/ .
 RUN npm run build
 
 # Stage 2: the Python server.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # No .pyc files in the image; print logs immediately; pip keeps no download cache (smaller image).
 ENV PYTHONDONTWRITEBYTECODE=1 \
